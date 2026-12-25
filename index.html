@@ -282,7 +282,7 @@ dialog input:not([type=checkbox]),dialog select{width:100%}
 <script>
 const SEED = []; /* public copy: no children's data is stored in this file */
 const KEY = 'roots-attendance-v1';
-const PKG = 10, PRICE = 2500;
+const PACKAGES = [15,25,35];
 const T_ENGAGED = 0.6, T_RISK = 0.45;
 /* ---------- events: the top pill counts down to the next one, and the message templates use its Chinese text ---------- */
 const DEFAULT_EVENTS=[{id:'ev-friendly-1017',name:'Friendly vs Macao',start:'2026-10-17T14:00',end:'2026-10-17T16:00',
@@ -475,7 +475,7 @@ function group(k){
 const GN = {1:'Stopped, engaged',2:'Renewal due',3:'At risk',4:'Stopped, low',5:'Healthy'};
 function gauge(k){
   if(k.bal==null) return `<div class="gauge unk"><div class="gl"><span>${k.ending?'⏳ ending':'package'}</span><b>?</b></div><div class="gt"></div></div>`;
-  const cls=k.bal<=2?'bad':(k.bal<=4?'warn':'ok'), w=Math.max(0,Math.min(100,k.bal/PKG*100));
+  const cls=k.bal<=2?'bad':(k.bal<=4?'warn':'ok'), w=Math.max(0,Math.min(100,k.bal/(k.renewals.at(-1)?.n || PACKAGES[0])*100));
   return `<div class="gauge ${cls}"><div class="gl"><span>left</span><b>${k.bal}</b></div><div class="gt"><div class="gf" style="width:${w}%"></div></div></div>`;
 }
 function lastMsg(k){ return k.msgs.length? k.msgs[k.msgs.length-1].d : null; }
@@ -719,7 +719,10 @@ function edit(id){
    <label for="e_nm">Name used in messages (what the parent calls the kid)</label><input id="e_nm" value="${esc(k0.name)}">
    <label for="e_p">Parent name (e.g. 王妈妈, optional)</label><input id="e_p" value="${esc(k0.parent)}">
    <label for="e_b">Classes left in package (empty = unknown)</label>
-   <div class="row"><input id="e_b" type="number" inputmode="numeric" value="${k0.bal??''}" style="width:110px"><button class="btn s" id="e_r" type="button">Renewed +${PKG} (¥${PRICE})</button></div>
+   <div class="row"><input id="e_b" type="number" inputmode="numeric" value="${k0.bal??''}" style="width:110px"><label for="e_r">Verified renewal</label>
+   <select id="e_r" class="btn s"><option value="0">No renewal</option>
+     ${PACKAGES.map(n=>`<option value="${n}">+${n} classes</option>`).join('')}
+   </select><output id="e_total" aria-live="polite"></output></div>
    <label for="e_n">Notes</label><input id="e_n" value="${esc(k0.note)}">
    <div class="row" style="margin-top:14px;gap:16px">
      <label class="inl"><input type="checkbox" id="e_s" ${k0.stopped?'checked':''}> Stopped</label>
@@ -730,24 +733,40 @@ function edit(id){
      <button class="btn s dgr" id="e_x" type="button">Delete</button>
      <span class="row"><button class="btn" id="e_c" type="button" autofocus>Cancel</button><button class="btn p" id="e_ok" type="button">Save</button></span>
    </div>
-   ${k0.renewals.length?`<div class="mute" style="margin-top:10px">Renewals: ${k0.renewals.map(r=>r.d).join(', ')}</div>`:''}`;
+   ${k0.renewals.length?`<div class="mute" style="margin-top:10px">Renewals: ${k0.renewals.map(r=>esc(r.d)+' (+'+Number(r.n)+')').join(', ')}</div>`:''}`;
   d.showModal();
-  let newRen=0;
-  $('#e_r').onclick=()=>{const v=$('#e_b');v.value=(parseInt(v.value)||0)+PKG;newRen++;$('#e_e').checked=false;$('#e_m').checked=false;};
+  const balance=$('#e_b'), renewal=$('#e_r');
+  balance.min='0'; balance.step='1';
+  function preview(){
+    const n=Number(renewal.value), base=balance.valueAsNumber;
+    const valid=balance.validity.valid && ((!n && !balance.value) || ((n===0 || PACKAGES.includes(n)) && Number.isSafeInteger(base+n)));
+    $('#e_total').textContent=!valid?'Enter a verified whole balance first.':n?'After save: '+(base+n)+' classes':'';
+    $('#e_ok').disabled=!valid;
+  }
+  balance.oninput=renewal.onchange=preview;
+  preview();
   $('#e_c').onclick=()=>d.close();
   $('#e_x').onclick=()=>{ if(confirm('Delete '+k0.name+' and all their records?')){ S.kids=S.kids.filter(x=>x.id!==id); S.deleted=[...new Set([...(S.deleted||[]),id])]; save(); d.close(); render(); } };
   const snap={nm:k0.name,p:k0.parent,n:k0.note,b:k0.bal,s:!!k0.stopped,e:!!k0.ending,m:!!k0.pay};
   $('#e_ok').onclick=()=>{
     const k=kid(id); if(!k){ d.close(); render(); return; }
-    // write only what was changed in this dialog, so a sync that arrived while it was open is not overwritten
+    preview();
+    if($('#e_ok').disabled) return;
+    const newRen=Number(renewal.value);
+    if(newRen && k.bal!==snap.b){ toast('Balance changed. Reopen this record.'); return; }
+    // Only apply the selected credit once, on Save.
     const nm=$('#e_nm').value.trim()||snap.nm; if(nm!==snap.nm) k.name=nm;
     const p=$('#e_p').value.trim(); if(p!==snap.p) k.parent=p;
     const n=$('#e_n').value; if(n!==snap.n) k.note=n;
-    const bs=$('#e_b').value, nb=bs===''?null:parseInt(bs);
+    const bs=$('#e_b').value, nb=bs===''?null:balance.valueAsNumber;
     if(nb!==snap.b){ k.bal=(nb!=null&&snap.b!=null&&k.bal!=null)?Math.max(0,k.bal+(nb-snap.b)):nb; }
     const s=$('#e_s').checked, e2=$('#e_e').checked, m=$('#e_m').checked;
     if(s!==snap.s) k.stopped=s; if(e2!==snap.e) k.ending=e2; if(m!==snap.m) k.pay=m;
-    for(let i=0;i<newRen;i++) k.renewals.push({d:today(),n:PKG});
+    if(newRen){
+      k.bal+=newRen;
+      k.renewals.push({d:today(),n:newRen});
+      k.ending=false; k.pay=false;
+    }
     k.u=Date.now();
     save(); d.close(); render();
   };
